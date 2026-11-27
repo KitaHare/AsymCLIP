@@ -1,0 +1,17 @@
+{
+  "anchor_max_abs": 5.960464477539063e-08,
+  "qkv4_max_abs": 0.00021335482597351074,
+  "vv24_max_abs": 2.2739171981811523e-05,
+  "cls_max_abs": 8.791685104370117e-07,
+  "raw_s07_max_abs": 4.863739013671875e-05,
+  "db_s07_max_abs": 4.291534423828125e-05,
+  "det_score_max_abs": 2.9802322387695312e-08,
+  "sep_err": 3.478740028262095e-07,
+  "params": 3588144,
+  "elapsed_s": 20.22,
+  "autograd_step1_loss": 4.005210876464844,
+  "autograd_step2_loss": 3.8326003551483154,
+  "autograd_step1_nonzero_grads": 12,
+  "autograd_step2_nonzero_grads": 14,
+  "autograd_total_param_tensors": 14
+}

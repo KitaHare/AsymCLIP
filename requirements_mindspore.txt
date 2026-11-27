@@ -1,0 +1,6 @@
+# Native Huawei Ascend 910B4 / MindSpore 2.7.2 environment
+# Install MindSpore according to your CANN version: https://www.mindspore.cn/install
+mindspore>=2.7.0
+numpy>=1.24.0
+scipy>=1.10.0
+pillow>=10.0.0

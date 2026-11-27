@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Large checkpoints, pretrained weights, datasets, caches, and run outputs
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.npz
+*.npy
+*.tar
+*.tar.gz
+*.zip
+checkpoints/
+weights/
+data/
+datasets/
+runs/
+outputs/
+.tmp/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
