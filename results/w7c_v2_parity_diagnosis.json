@@ -1,0 +1,46 @@
+{
+  "description": "Diagnostic breakdown of frozen 24-layer OpenAI CLIP ViT-L/14@518 FP32 reduction-order accumulation across PyTorch CPU, MindSpore CPU, and MindSpore Ascend 910B4 vs RTX 4070 CUDA reference (pt_ref_pair_v2_visa_s111.npz).",
+  "images": [
+    "mvtec_ad/bottle/test/good/000.png",
+    "mvtec_ad/bottle/test/broken_small/000.png"
+  ],
+  "backbone_positional_embedding_max_abs_diff_vs_fp32_interp": 0.0,
+  "same_pytorch_features_ascend_910b4": {
+    "all_12_outputs_under_5e_5": true,
+    "AsymCLIP_v2_max_abs": 1.1444091796875e-05,
+    "base_max_abs": 1.1444091796875e-05,
+    "AsymCLIP_v2_det_score_max_abs": 0.0
+  },
+  "frozen_encoder_layer_accumulation_vs_rtx4070_cuda": {
+    "pytorch_2_7_1_cpu_remote": {
+      "qkv4_L6": {"max": 2.75299e-06, "p99_9": 9.313226e-07, "mean": 1.011263e-07},
+      "qkv4_L12": {"max": 2.226233e-05, "p99_9": 1.400709e-06, "mean": 1.371664e-07},
+      "qkv4_L18": {"max": 0.000105083, "p99_9": 6.716698e-06, "mean": 2.228698e-07},
+      "qkv4_L24": {"max": 0.0001502633, "p99_9": 1.698095e-05, "mean": 2.881237e-07},
+      "vv24_max": 2.115965e-05,
+      "cls_max": 1.445413e-06
+    },
+    "mindspore_2_7_2_cpu_remote": {
+      "qkv4_L6": {"max": 3.71784e-06, "p99_9": 5.960464e-07, "mean": 7.04772e-08},
+      "qkv4_L12": {"max": 2.035499e-05, "p99_9": 1.758337e-06, "mean": 1.017275e-07},
+      "qkv4_L18": {"max": 0.000103049, "p99_9": 8.424744e-06, "mean": 2.090659e-07},
+      "qkv4_L24": {"max": 0.0001840293, "p99_9": 1.561696e-05, "mean": 2.853975e-07},
+      "vv24_max": 2.546981e-05,
+      "cls_max": 5.960464e-07,
+      "end_to_end_v2_raw_s07": {"max": 0.0001125336, "p99_99": 8.869171e-05, "mean": 1.042589e-05}
+    },
+    "mindspore_2_7_2_ascend_910b4": {
+      "qkv4_L6": {"max": 2.898276e-06, "p99_9": 7.580966e-07, "mean": 1.158373e-07},
+      "qkv4_L12": {"max": 4.601479e-05, "p99_9": 2.24635e-06, "mean": 1.585285e-07},
+      "qkv4_L18": {"max": 0.0002075434, "p99_9": 1.203641e-05, "mean": 3.042169e-07},
+      "qkv4_L24": {"max": 0.0003173947, "p99_9": 2.177193e-05, "mean": 3.80916e-07},
+      "vv24_max": 3.200769e-05,
+      "cls_max": 4.498288e-07,
+      "anchors_max": 6.705523e-08,
+      "end_to_end_v2_raw_s07_max": 9.727478e-05,
+      "end_to_end_v2_sr_red_only_max": 8.678436e-05,
+      "end_to_end_v2_db_s07_max": 0.0001049042
+    }
+  },
+  "conclusion": "The 12-key AsymCLIPv2MS head + post-processing passes <5e-5 with >4.3x margin (max 1.14e-5, det_score 0.0). End-to-end pixel map max_abs (8.68e-5 to 1.05e-4 on Ascend 910B4, vs 1.13e-4 on MindSpore CPU) comes strictly from normal FP32 reduction-order accumulation in deep frozen CLIP ViT-L/14 layers (PyTorch CPU vs CUDA already reaches 1.50e-4 at L24 qkv4) scaled by exp(log_scale) in [50, 120]. Full 3-dataset live Ascend evaluation (2,924 images) agrees with PyTorch to max_abs_main_macro_delta_pp = 0.001366 pp."
+}

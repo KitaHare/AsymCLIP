@@ -22,10 +22,10 @@
 
 ```bash
 python scripts/train.py --variant R2_sdp_plus \
-  --backbone weights/backbone_518.npz --visa-root data/visa --output runs/r2-sdp-plus
+  --source visa --source-root data/visa --backbone weights/backbone_518.npz --output runs/r2-sdp-plus
 
 python scripts/eval.py --variant R2_sdp_plus \
-  --backbone weights/backbone_518.npz --checkpoint runs/r2-sdp-plus/R2_sdp_plus_visa12.pt \
+  --backbone weights/backbone_518.npz --checkpoint runs/r2-sdp-plus/R2_sdp_plus_visa_s111.pt \
   --dataset mvtec --data-root data --output runs/eval-sdp-plus
 ```
 

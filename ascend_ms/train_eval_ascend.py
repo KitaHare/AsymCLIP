@@ -1,7 +1,9 @@
-"""Native MindSpore 2.7.2 / Huawei Ascend 910B4 Training & Evaluation CLI for AsymCLIP.
+"""Native MindSpore 2.7.2 / Huawei Ascend 910B4 Training & Evaluation CLI for AsymCLIP v2.
 
 Zero PyTorch dependency required at runtime (consumes `backbone_518.npz` + `asymclip.data` / `asymclip.metrics`).
-Uses exact IEEE-FP32 (HF32 disabled) and decoupled `ExactAdamW` with `(1-beta1^t, 1-beta2^t)` bias correction.
+Trains with the bounded 3x3 train-only local-contrast gate (`use_train_gate=True`) and exports the stripped
+12-key FP32 deployment checkpoint (`3,538,960` params, 14.16 MB). Evaluates `raw_s07` (primary),
+`sr_red_only` (optional Q50), and `db_s07` (optional dual_b) in exact IEEE-FP32 (HF32 disabled).
 """
 from __future__ import annotations
 
@@ -58,6 +60,7 @@ SUMMARY_FIELDS = (
 
 def configure_device(device: str, seed: int) -> None:
     ms.set_device(device)
+    ms.set_context(mode=ms.PYNATIVE_MODE)
     ms.set_seed(seed)
     if device == "Ascend":
         precision = ms.device_context.ascend.op_precision
@@ -182,26 +185,21 @@ def step_train(
             (cache_dir / "meta.json").write_text(json.dumps({"classes": classes, "n": n}) + "\n", encoding="utf-8")
 
     n = len(all_lbl)
-    mdl = AsymCLIPMS(seed=seed)
+    mdl = AsymCLIPMS(use_train_gate=True, seed=seed)
     mdl.set_train(True)
     ps = ms.ParameterTuple(mdl.trainable_params())
     opt = ExactAdamW(ps, weight_decay=weight_decay)
 
     def objective(q4, v24, c7, ab, mk, lb):
-        lgs, d_anc, d_f, det_f, det_a, _ = mdl(q4, v24, c7, ab)
+        lgs, _, det_f, _ = mdl(q4, v24, c7, ab)
         ups = tuple(ops.interpolate(lg, size=(TRAIN_SIDE, TRAIN_SIDE), mode="bilinear", align_corners=True) for lg in lgs)
         log_w = _log_softmax(mdl.base_alpha, axis=-1)
         log_p_f = _logsumexp(ops.stack(tuple(log_w[k] + _log_softmax(ups[k], axis=1) for k in range(5)), axis=0), axis=0)
         fused_seg = stable_logprob_2class_seg_loss_ms(log_p_f, mk)
         aux_seg = sum(stable_logprob_2class_seg_loss_ms(_log_softmax(u, axis=1), mk) for u in ups) / 5.0
-        dl = ops.matmul(det_f[:, None, :], det_a)[:, 0, :] * 100.0
+        dl = ops.matmul(det_f[:, None, :], ab)[:, 0, :] * 100.0
         det_loss = ops.cross_entropy(ops.stack((dl[:, 0], dl[:, 1] + mdl.det_bias), axis=-1), lb)
-        reg_so = 0.25 * mdl.prompt.orthogonality_loss() + 0.02 * mdl.prompt.base_reg_loss()
-        fid = 0.5 * ops.mean((d_anc - ab) ** 2) + 0.25 * ops.mean((det_a - ab) ** 2)
-        mk37 = ops.max(ops.max(mk[:, 0].reshape(mk.shape[0], 37, 4, 37, 4), axis=4)[0], axis=2)[0]
-        nm = (1.0 - mk37).reshape(mk.shape[0], -1)
-        vfid_24 = ops.sum((1.0 - ops.sum(d_f * v24, dim=-1)) * nm) / ops.maximum(ops.sum(nm), ms.Tensor(1.0, ms.float32))
-        return 2.0 * fused_seg + 2.0 * aux_seg + 0.5 * det_loss + reg_so + 0.05 * fid + 0.30 * vfid_24
+        return 2.0 * fused_seg + 2.0 * aux_seg + 0.5 * det_loss
 
     grad_fn = ms.value_and_grad(objective, None, ps)
     rng = np.random.default_rng(seed)
@@ -222,24 +220,25 @@ def step_train(
             )
             opt.step(ops.clip_by_global_norm(grads, clip_norm=2.0), lr_ep)
             ep_losses.append(float(lv.asnumpy().item()))
+        # Export stripped 12-key FP32 deployment weights (train-only gate discarded)
         atomic_npz(ckpt_out, mdl.state_dict_np())
-        print(f"  [Ascend ep {ep + 1:2d}/{epochs}] lr={lr_ep:.5f} loss={np.mean(ep_losses):.4f} ({time.perf_counter() - t_ep:.1f}s)", flush=True)
+        print(f"  [Ascend v2 ep {ep + 1:2d}/{epochs}] lr={lr_ep:.5f} loss={np.mean(ep_losses):.4f} ({time.perf_counter() - t_ep:.1f}s)", flush=True)
 
 
-def step_eval(dataset: str, backbone_path: Path, ckpt_path: Path, data_root: Path, out_dir: Path, batch_size: int = 16) -> None:
+def step_eval(dataset: str, backbone_path: Path, ckpt_path: Path, data_root: Path, out_dir: Path, batch_size: int = 8) -> None:
     rows_by_cls, tok_map = load_eval_dataset(dataset, data_root)
-    mdl = AsymCLIPMS(seed=111)
-    with np.load(ckpt_path) as ck:
+    mdl = AsymCLIPMS(use_train_gate=False, seed=111)
+    with np.load(ckpt_path, allow_pickle=False) as ck:
         mdl.load_state_np({k: ck[k] for k in ck.files})
     mdl.set_train(False)
 
     ds_dir = out_dir / f"eval_{dataset.lower()}"
     ds_dir.mkdir(parents=True, exist_ok=True)
-    modes = ("raw_s07", "db_s07")
+    modes = ("raw_s07", "sr_red_only", "db_s07")
     per_mode = {m: [] for m in modes}
     t0 = time.perf_counter()
 
-    with np.load(backbone_path) as backbone:
+    with np.load(backbone_path, allow_pickle=False) as backbone:
         text_net = VanillaCLIPTextMS(backbone)
         text_net.set_train(False)
         vocab = {}
@@ -269,11 +268,12 @@ def step_eval(dataset: str, backbone_path: Path, ckpt_path: Path, data_root: Pat
                     m_bi[s + k] = load_mask_bin(r["mask_path"], r["anomaly"], size=SIDE, interp=Image.Resampling.BILINEAR)
                 qkv4_b, vv24_b, cls_b = vis_net(ms.Tensor(np.stack(imgs, axis=0), dtype=ms.float32))
                 anc_b = ops.broadcast_to(anc_base[None, :, :], (b, 768, 2))
-                lgs, _, _, det_f, det_a, w = mdl(qkv4_b, vv24_b, cls_b, anc_b)
-                sc_d = ops.matmul(det_f[:, None, :], det_a)[:, 0, :]
+                lgs, _, det_f, w = mdl(qkv4_b, vv24_b, cls_b, anc_b)
+                sc_d = ops.matmul(det_f[:, None, :], anc_b)[:, 0, :]
                 dets[s:e] = (0.5 * (sc_d[:, 1] - sc_d[:, 0] + 1.0)).asnumpy()
-                raw_m, db_m = compute_asymclip_maps_ms(lgs, qkv4_b, vv24_b, w, sigma=0.7)
+                raw_m, q50_m, db_m = compute_asymclip_maps_ms(lgs, qkv4_b, vv24_b, w, sigma=0.7)
                 maps["raw_s07"][s:e] = raw_m.asnumpy()
+                maps["sr_red_only"][s:e] = q50_m.asnumpy()
                 maps["db_s07"][s:e] = db_m.asnumpy()
 
             pre_bi = prepare_region_weights(m_bi)
@@ -300,7 +300,12 @@ def step_eval(dataset: str, backbone_path: Path, ckpt_path: Path, data_root: Pat
                 }
                 rec.update({"common_" + k: cm_bi[k] for k in PIXEL_FIELDS})
                 per_mode[m].append(rec)
-            print(f"  [Ascend {dataset}] {cls:16s} raw AP={per_mode['raw_s07'][-1]['common_pixel_ap']*100:.2f}% iAUC={per_mode['raw_s07'][-1]['image_auroc']*100:.2f}%", flush=True)
+            r0 = per_mode["raw_s07"][-1]
+            print(
+                f"  [Ascend v2 {dataset}] {cls:16s} raw AP={r0['common_pixel_ap']*100:.2f}% "
+                f"PRO={r0['common_pixel_aupro_030']*100:.2f}% iAUC={r0['image_auroc']*100:.2f}%",
+                flush=True,
+            )
 
     summary = {"dataset": dataset, "mindspore": ms.__version__, "elapsed_s": round(time.perf_counter() - t0, 2), "modes": {}}
     for m in modes:
@@ -315,19 +320,19 @@ def step_eval(dataset: str, backbone_path: Path, ckpt_path: Path, data_root: Pat
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Native MindSpore / Ascend 910B4 AsymCLIP Runner")
+    p = argparse.ArgumentParser(description="Native MindSpore / Ascend 910B4 AsymCLIP v2 Runner")
     p.add_argument("--step", choices=("train", "eval", "all"), default="all")
     p.add_argument("--backbone", type=Path, required=True, help="518px backbone.npz")
-    p.add_argument("--checkpoint", type=Path, required=True, help="AsymCLIP .npz checkpoint path")
+    p.add_argument("--checkpoint", type=Path, required=True, help="AsymCLIP v2 12-key .npz checkpoint path")
     p.add_argument("--visa-root", type=Path, default=Path("data/visa"))
     p.add_argument("--data-root", type=Path, default=Path("data"))
     p.add_argument("--cache-dir", type=Path, default=None)
-    p.add_argument("--datasets", nargs="+", default=["mvtec"])
-    p.add_argument("--output", type=Path, default=Path("runs/asymclip-ascend"))
+    p.add_argument("--datasets", nargs="+", default=["mvtec", "mpdd", "btad"])
+    p.add_argument("--output", type=Path, default=Path("runs/asymclip-v2-ascend"))
     p.add_argument("--device", choices=("Ascend", "CPU"), default="Ascend")
     p.add_argument("--epochs", type=int, default=12)
     p.add_argument("--batch-size", type=int, default=32)
-    p.add_argument("--eval-batch-size", type=int, default=16)
+    p.add_argument("--eval-batch-size", type=int, default=8)
     p.add_argument("--seed", type=int, default=111)
     args = p.parse_args()
 

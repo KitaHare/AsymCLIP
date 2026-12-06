@@ -1,7 +1,7 @@
-"""Evaluate AsymCLIP (.pt or Ascend .npz checkpoint) on MVTec AD, MPDD, or BTAD in PyTorch.
+"""Evaluate AsymCLIP v2 (.pt or Ascend/MindSpore 12-key .npz checkpoint) on MVTec AD, MPDD, BTAD, or VisA.
 
-Reports `raw_s07` (pure model, dual_b OFF — PRIMARY) and `db_s07` (+ zero-param dual_b)
-strictly separately under the unified 518x518 common-bilinear mask protocol.
+Reports `raw_s07` (pure model — PRIMARY), `sr_red_only` (+ optional zero-param Q50 redundancy suppression),
+and `db_s07` (+ optional zero-param dual_b) strictly separately under the unified 518x518 common-bilinear protocol.
 """
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def evaluate_dataset(
     device: torch.device,
     variant: str | None = None,
     classes: list[str] | None = None,
-    batch_size: int = 16,
+    batch_size: int = 8,
     sigma: float = 0.7,
 ) -> dict:
     rows_by_cls, tok_map = load_eval_dataset(dataset, data_root, classes=classes)
@@ -71,9 +71,9 @@ def evaluate_dataset(
     del text_net
 
     vis_net = VanillaCLIPVisionDual(backbone, device, vv_start_layer=6)
-    modes = ("raw_s07", "db_s07")
+    modes = ("raw_s07", "sr_red_only", "db_s07")
     per_mode = {m: [] for m in modes}
-    dpam_cos_acc, det_cos_acc, max_sep_err, n_tot = 0.0, 0.0, 0.0, 0
+    dpam_cos_acc, det_cos_acc, n_tot = 0.0, 0.0, 0
     t0 = time.perf_counter()
 
     for cls in sorted(rows_by_cls):
@@ -85,7 +85,7 @@ def evaluate_dataset(
         dets = np.empty(n, dtype=np.float32)
         anc_base = vocab[cls]
         sep0 = seps[cls]
-        c_dpam, c_det, c_sep_err = 0.0, 0.0, 0.0
+        c_dpam, c_det = 0.0, 0.0
         t_c = time.perf_counter()
 
         for s in range(0, n, batch_size):
@@ -99,22 +99,28 @@ def evaluate_dataset(
             img_t = torch.as_tensor(np.stack(imgs, axis=0), dtype=torch.float32, device=device)
             qkv4_b, vv24_b, cls_b = vis_net(img_t)
             anc_b = anc_base[None, :, :].expand(b, -1, -1)
-            out = model.predict_maps_and_det(qkv4_b, vv24_b, cls_b, anc_b, excl_r1=excl_r1, sigma=sigma, compute_dual_b=True)
+            out = model.predict_maps_and_det(
+                qkv4_b,
+                vv24_b,
+                cls_b,
+                anc_b,
+                excl_r1=excl_r1,
+                sigma=sigma,
+                compute_q50=True,
+                compute_dual_b=True,
+            )
 
             if out["dpam_feat"] is not None:
                 c_dpam += float((out["dpam_feat"] * vv24_b).sum(dim=-1).mean().item()) * b
             c_det += float((out["det_feat"] * cls_b).sum(dim=-1).mean().item()) * b
-            for a_cur in list(out["stream_ancs"]) + [out["det_anc"]]:
-                sc = torch.norm(a_cur[:, :, 1] - a_cur[:, :, 0], dim=1)
-                c_sep_err = max(c_sep_err, float(((sc / max(sep0, 1e-6)) - 1.0).abs().max().item()))
 
             dets[s:e] = out["det_score"].cpu().numpy()
             maps["raw_s07"][s:e] = out["raw_map"].cpu().numpy()
+            maps["sr_red_only"][s:e] = out["q50_map"].cpu().numpy()
             maps["db_s07"][s:e] = out["db_map"].cpu().numpy()
 
         dpam_cos_acc += c_dpam
         det_cos_acc += c_det
-        max_sep_err = max(max_sep_err, c_sep_err)
         n_tot += n
 
         pre_bi = prepare_region_weights(m_bi)
@@ -145,13 +151,13 @@ def evaluate_dataset(
             cls_res[m] = rec
             per_mode[m].append(rec)
 
-        r_raw, r_db = cls_res["raw_s07"], cls_res["db_s07"]
+        r_raw, r_q50 = cls_res["raw_s07"], cls_res["sr_red_only"]
         print(
             f"  [{dataset}] {cls:18s} ({n:3d}, {time.perf_counter() - t_c:4.1f}s) | "
             f"raw_s07: AP={r_raw['common_pixel_ap']*100:5.2f} PRO={r_raw['common_pixel_aupro_030']*100:5.2f} "
-            f"iAUC={r_raw['image_auroc']*100:5.2f} FPR95={r_raw['img_fpr_at_tpr95']*100:5.1f} | "
-            f"db_s07: AP={r_db['common_pixel_ap']*100:5.2f} PRO={r_db['common_pixel_aupro_030']*100:5.2f} "
-            f"iAUC={r_db['image_auroc']*100:5.2f}",
+            f"iAUC={r_raw['image_auroc']*100:5.2f} | "
+            f"Q50: AP={r_q50['common_pixel_ap']*100:5.2f} PRO={r_q50['common_pixel_aupro_030']*100:5.2f} "
+            f"iAUC={r_q50['image_auroc']*100:5.2f}",
             flush=True,
         )
         del m_bi, maps, pre_bi
@@ -163,10 +169,9 @@ def evaluate_dataset(
         "dataset": dataset,
         "classes": len(rows_by_cls),
         "images": n_tot,
-        "params": model.num_trainable_params(),
+        "deploy_params": model.num_deploy_params(),
         "dpam_cos": (dpam_cos_acc / max(n_tot, 1)) if model.use_dpam_l24 else None,
         "det_cos": det_cos_acc / max(n_tot, 1),
-        "max_unseen_sep_err": max_sep_err,
         "elapsed_s": round(time.perf_counter() - t0, 2),
         "modes": {},
     }
@@ -185,7 +190,7 @@ def evaluate_dataset(
     for m in modes:
         s_m = summary["modes"][m]
         print(
-            f"[SUMMARY {dataset.upper()} | {m:7s}] AP={s_m['common_pixel_ap']*100:.2f}% "
+            f"[SUMMARY {dataset.upper()} | {m:11s}] AP={s_m['common_pixel_ap']*100:.2f}% "
             f"PRO={s_m['common_pixel_aupro_030']*100:.2f}% pAUC={s_m['common_pixel_auroc']*100:.2f}% "
             f"iAUC={s_m['image_auroc']*100:.2f}% det={s_m['det_only_auroc']*100:.2f}% "
             f"FPR95={s_m['img_fpr_at_tpr95']*100:.2f}%",
@@ -195,12 +200,12 @@ def evaluate_dataset(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Evaluate AsymCLIP checkpoint (.pt or .npz) on ZSAD benchmarks")
+    p = argparse.ArgumentParser(description="Evaluate AsymCLIP v2 checkpoint (.pt or 12-key .npz) on ZSAD benchmarks")
     p.add_argument("--backbone", type=Path, required=True, help="Path to backbone_518.npz or ViT-L-14-336px.pt")
-    p.add_argument("--checkpoint", type=Path, required=True, help="Path to asymclip_visa12_*.pt or *.npz")
-    p.add_argument("--dataset", choices=("mvtec", "mpdd", "btad"), default="mvtec")
+    p.add_argument("--checkpoint", type=Path, required=True, help="Path to AsymCLIP_v2_*.npz or *.pt")
+    p.add_argument("--dataset", choices=("mvtec", "mpdd", "btad", "visa"), default="mvtec")
     p.add_argument("--data-root", type=Path, required=True, help="Directory containing meta_{dataset}.json and images")
-    p.add_argument("--output", type=Path, default=Path("runs/asymclip-eval"))
+    p.add_argument("--output", type=Path, default=Path("runs/asymclip-v2-eval"))
     p.add_argument("--variant", choices=sorted(VERDICT_CONFIGS), default=None, help="Explicit variant when loading .npz")
     p.add_argument("--classes", nargs="*", default=None, help="Optional subset of classes (e.g. carpet bottle)")
     p.add_argument("--batch-size", type=int, default=8)

@@ -1,0 +1,15 @@
+direction,target,model,mode,deploy_params,pixel_ap_pct,pixel_ap_sd_pct,aupro_030_pct,aupro_030_sd_pct,image_auroc_pct,image_auroc_sd_pct,delta_ap_vs_base_pp,delta_aupro_vs_base_pp,delta_iauroc_vs_base_pp,delta_ring14_vs_base_pp,notes
+VisA->3DS,mvtec,noVF-base (R4),raw_s07,3538960,48.61,,87.83,,93.09,,,,,,3-seed mean (111/222/333)
+VisA->3DS,mpdd,noVF-base (R4),raw_s07,3538960,26.90,,87.60,,75.25,,,,,,3-seed mean (111/222/333)
+VisA->3DS,btad,noVF-base (R4),raw_s07,3538960,51.52,,77.55,,89.96,,,,,,3-seed mean (111/222/333)
+VisA->3DS,mean_3ds,noVF-base (R4),raw_s07,3538960,42.34,0.38,84.32,0.33,86.10,0.39,,,,,3-seed mean +/- SD
+VisA->3DS,mvtec,AsymCLIP_v2,raw_s07,3538960,48.70,,88.04,,93.15,,+0.091,+0.210,+0.062,,Primary readout (no postproc)
+VisA->3DS,mpdd,AsymCLIP_v2,raw_s07,3538960,27.22,,88.39,,75.61,,+0.323,+0.789,+0.360,,Primary readout (no postproc)
+VisA->3DS,btad,AsymCLIP_v2,raw_s07,3538960,51.92,,78.50,,90.34,,+0.402,+0.953,+0.378,,Primary readout (no postproc)
+VisA->3DS,mean_3ds,AsymCLIP_v2,raw_s07,3538960,42.61,0.61,84.98,0.31,86.36,0.58,+0.272,+0.651,+0.267,+0.445,Primary (note: s111 AP delta -0.0265 pp on BTAD -0.598 pp)
+VisA->3DS,mean_3ds,AsymCLIP_v2,sr_red_only,3538960,43.16,0.55,85.51,0.28,86.74,0.64,,,,,Optional 0-param Q50 redundancy suppression
+MVTec->VisA,visa,noVF-base (R4),raw_s07,3538960,28.35,0.19,86.92,0.16,84.43,0.32,,,,,3-seed mean +/- SD
+MVTec->VisA,visa,AsymCLIP_v2,raw_s07,3538960,29.04,0.28,87.92,0.16,84.66,0.29,+0.692,+0.996,+0.230,+1.027,Primary readout (3/3 positive)
+MVTec->VisA,visa,AsymCLIP_v2,sr_red_only,3538960,29.83,0.27,88.46,0.15,85.40,0.22,,,,,Optional 0-param Q50 redundancy suppression
+VisA->3DS,mean_3ds,AsymCLIP_v1 (R5),raw_s07,3588144,42.50,0.52,84.23,0.22,86.10,0.30,,,,,v1 W7-A 3-seed control (with 2-head SO + VF)
+MVTec->VisA,visa,AsymCLIP_v1 (R5),raw_s07,3588144,28.46,0.20,87.18,0.10,84.49,0.27,,,,,v1 W7-A 3-seed control (with 2-head SO + VF)

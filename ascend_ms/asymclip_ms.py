@@ -1,12 +1,12 @@
-"""Native MindSpore 2.7.2 / Huawei Ascend 910B4 AsymCLIP Implementation (100% Self-Contained).
+"""Native MindSpore 2.7.2 / Huawei Ascend 910B4 AsymCLIP v2 Implementation (100% Self-Contained).
 
 Implements:
   - 100% frozen unmodified OpenAI CLIP ViT-L/14@518 dual-path backbone (`VanillaCLIPVisionDualMS`, `VanillaCLIPTextMS`)
-  - Locked AsymCLIP head (3,588,144 trainable params):
+  - Locked AsymCLIP v2 head (3,538,960 deploy params, 12 FP32 tensors, ZERO SO(768) / ZERO VF loss):
       * 4 x bias-free Linear(1024 -> 768) on unaligned QKV-1024 (L6/L12/L18/L24)
+      * Optional train-only 3x3 bounded local-contrast gate (`qkv_lc_beta`, +4,096 params, stripped at deployment)
       * Spherical trust-region bottlenecks on DPAM-L24 (tau=0.35) & Global CLS (tau=0.30)
-      * 2-head static Woodbury-Cayley SO(768) rotation via Ascend-safe 12-step pure-matmul Newton-Schulz inverse
-  - Exact Ascend-safe 7x7 separable Gaussian smoothing + zero-parameter Bidirectional Self-Reference (`dual_b`)
+  - Exact Ascend-safe 7x7 separable Gaussian smoothing + optional zero-parameter Self-Reference (`Q50` / `dual_b`)
   - Exact logsumexp 2-class Focal + Dice loss
 """
 from __future__ import annotations
@@ -17,7 +17,23 @@ import mindspore as ms
 from mindspore import nn, ops
 
 SELF_REF_DUAL_B = dict(radius=1, topk=25, sim_temp=20.0, alpha=0.35, delta=0.5, beta=0.50, gate_slope=10.0)
+SELF_REF_Q50 = dict(radius=1, topk=25, sim_temp=20.0, alpha=0.0, delta=0.5, beta=0.50, gate_slope=10.0)
 _EXCL_MASK_CACHE: dict[tuple[int, int], ms.Tensor] = {}
+
+DEPLOY_KEY_SHAPES: dict[str, tuple[int, ...]] = {
+    "qkv_projs.0.weight": (768, 1024),
+    "qkv_projs.1.weight": (768, 1024),
+    "qkv_projs.2.weight": (768, 1024),
+    "qkv_projs.3.weight": (768, 1024),
+    "dpam_down.weight": (128, 768),
+    "dpam_up.weight": (768, 128),
+    "det_down.weight": (128, 768),
+    "det_up.weight": (768, 128),
+    "det_bias": (1,),
+    "log_scale": (5,),
+    "logit_bias": (5,),
+    "base_alpha": (5,),
+}
 
 
 def weight(state, key: str, train: bool = False):
@@ -65,6 +81,23 @@ def _trust_region_squash(d, tau: float):
     return d * (float(tau) / ops.sqrt(norm_sq + float(tau * tau)))
 
 
+def local_high_ms(q):
+    """Ascend-safe `q - mean_{3x3}(q)` with reflect padding (zero AvgPool2D/Conv2D FP32 drift)."""
+    b, n, c = q.shape
+    side = math.isqrt(n)
+    if side * side != n:
+        raise ValueError(f"Expected square patch grid N = G*G, got N={n}")
+    centered = q - q[:, :1, :]
+    grid = centered.transpose(0, 2, 1).reshape(b, c, side, side)
+    p = ops.pad(grid, (1, 1, 1, 1), mode="reflect")
+    acc = (
+        p[:, :, 0:side, 0:side] + p[:, :, 0:side, 1 : side + 1] + p[:, :, 0:side, 2 : side + 2]
+        + p[:, :, 1 : side + 1, 0:side] + p[:, :, 1 : side + 1, 1 : side + 1] + p[:, :, 1 : side + 1, 2 : side + 2]
+        + p[:, :, 2 : side + 2, 0:side] + p[:, :, 2 : side + 2, 1 : side + 1] + p[:, :, 2 : side + 2, 2 : side + 2]
+    ) / 9.0
+    return centered - acc.reshape(b, c, n).transpose(0, 2, 1)
+
+
 def _log_softmax(x, axis: int = 1):
     m = ops.stop_gradient(ops.max(x, axis=axis, keepdims=True)[0])
     y = x - m
@@ -75,26 +108,6 @@ def _logsumexp(x, axis: int = 0):
     m = ops.stop_gradient(ops.max(x, axis=axis, keepdims=True)[0])
     out = m + ops.log(ops.sum(ops.exp(x - m), dim=axis, keepdim=True))
     return ops.squeeze(out, axis=axis)
-
-
-def _init_orthogonal_blocks(dim: int, num_heads: int, cols: int, rng: np.random.Generator) -> np.ndarray:
-    total = num_heads * cols
-    q, _ = np.linalg.qr(rng.standard_normal((dim, total)).astype(np.float32))
-    blocks = np.stack([q[:, h * cols : (h + 1) * cols] for h in range(num_heads)], axis=0)
-    return np.ascontiguousarray(blocks, dtype=np.float32)
-
-
-def _universal_newton_schulz_inv(mat, eye_m, num_iters: int = 12):
-    """Differentiable pure-matmul matrix inverse for [m, m] on Ascend 910B4 (~3e-7 parity to linalg.solve)."""
-    abs_m = ops.abs(mat)
-    norm_1 = ops.max(ops.sum(abs_m, dim=-2), axis=-1)[0]
-    norm_inf = ops.max(ops.sum(abs_m, dim=-1), axis=-1)[0]
-    denom = ops.maximum(norm_1 * norm_inf, ms.Tensor(1e-12, mat.dtype))
-    x = mat.swapaxes(-1, -2) / denom[..., None, None]
-    two_eye = 2.0 * eye_m
-    for _ in range(num_iters):
-        x = ops.matmul(x, two_eye - ops.matmul(mat, x))
-    return x
 
 
 def _get_excl_mask(grid_side: int, radius: int) -> ms.Tensor:
@@ -120,7 +133,7 @@ def bidirectional_self_ref_scores(
     beta: float = 0.50,
     gate_slope: float = 10.0,
 ):
-    """Zero-parameter Bidirectional In-Image Self-Reference (`dual_b`) in Ascend-safe MindSpore ops."""
+    """Zero-parameter In-Image Self-Reference (`sr_red_only` when alpha=0, `dual_b` when alpha>0) in Ascend-safe ops."""
     _, n, _ = patches.shape
     excl = _get_excl_mask(math.isqrt(n), radius)
     sim = ops.matmul(patches, patches.swapaxes(-1, -2))
@@ -266,61 +279,6 @@ class VanillaCLIPTextMS(nn.Cell):
         return normalized(ops.matmul(ops.gather_nd(x, ids), self.text_proj))
 
 
-class AlignedTwoHeadSOAdapter(nn.Cell):
-    NUM_HEADS = 2
-
-    def __init__(self, dim: int = 768, rank: int = 16, max_angle_rad: float = 0.60, seed: int = 111):
-        super().__init__()
-        self.dim = int(dim)
-        self.rank = int(rank)
-        self.m = 2 * self.rank
-        self.max_tan = float(math.tan(0.5 * max_angle_rad))
-
-        rng = np.random.default_rng(seed)
-        blocks = _init_orthogonal_blocks(self.dim, self.NUM_HEADS, self.m, rng)
-        self.basis = ms.Parameter(ms.Tensor(blocks, dtype=ms.float32), name="so.basis", requires_grad=True)
-        self.raw_theta = ms.Parameter(
-            ms.Tensor(np.zeros((self.NUM_HEADS, self.rank), dtype=np.float32), dtype=ms.float32),
-            name="so.raw_theta",
-            requires_grad=True,
-        )
-        self.eye_m = ms.Tensor(np.eye(self.m, dtype=np.float32))
-        self.eye_all = ms.Tensor(np.eye(self.NUM_HEADS * self.m, dtype=np.float32))
-
-        skew_basis = np.zeros((self.rank, self.m, self.m), dtype=np.float32)
-        for k in range(self.rank):
-            skew_basis[k, k, self.rank + k] = -1.0
-            skew_basis[k, self.rank + k, k] = 1.0
-        self.skew_flat = ms.Tensor(skew_basis.reshape(self.rank, self.m * self.m))
-
-    def _unit_basis(self):
-        norms = ops.sqrt(ops.sum(self.basis * self.basis, dim=1, keepdim=True))
-        return self.basis / ops.maximum(norms, ms.Tensor(1e-6, self.basis.dtype))
-
-    def forward_head(self, head_idx: int, anchor):
-        b_mat = self._unit_basis()[head_idx]
-        t = self.max_tan * ops.tanh(self.raw_theta[head_idx])
-        k_mat = ops.matmul(t[None, :], self.skew_flat).reshape(self.m, self.m)
-        bt = b_mat.swapaxes(0, 1)
-        lhs = self.eye_m - ops.matmul(k_mat, ops.matmul(bt, b_mat))
-        inv_lhs = _universal_newton_schulz_inv(lhs, self.eye_m, num_iters=12)
-
-        bsz, d, c = anchor.shape
-        x = anchor.transpose(0, 2, 1).reshape(bsz * c, d)
-        sol = ops.matmul(inv_lhs, ops.matmul(k_mat, ops.matmul(bt, x.swapaxes(0, 1))))
-        delta = 2.0 * ops.matmul(b_mat, sol).swapaxes(0, 1)
-        return (x + delta).reshape(bsz, c, d).transpose(0, 2, 1)
-
-    def orthogonality_loss(self):
-        b = self._unit_basis()
-        all_b = b.transpose(1, 0, 2).reshape(self.dim, self.NUM_HEADS * self.m)
-        diff = ops.matmul(all_b.T, all_b) - self.eye_all
-        return ops.mean(diff * diff)
-
-    def base_reg_loss(self):
-        return ops.mean(self.raw_theta * self.raw_theta)
-
-
 def _xavier_uniform_np(out_dim: int, in_dim: int, rng: np.random.Generator) -> np.ndarray:
     limit = math.sqrt(6.0 / float(in_dim + out_dim))
     return rng.uniform(-limit, limit, size=(out_dim, in_dim)).astype(np.float32)
@@ -332,20 +290,20 @@ def _kaiming_uniform_np(out_dim: int, in_dim: int, rng: np.random.Generator) -> 
 
 
 class AsymCLIPMS(nn.Cell):
-    """Locked AsymCLIP (3,588,144 trainable params) in native MindSpore 2.7.2."""
+    """Locked AsymCLIP v2 (3,538,960 deploy params, 12 FP32 keys) in native MindSpore 2.7.2."""
 
     def __init__(
         self,
         tau_dpam: float = 0.35,
         tau_det: float = 0.30,
         dropout: float = 0.20,
-        so_rank: int = 16,
-        so_max_angle: float = 0.60,
+        use_train_gate: bool = False,
         seed: int = 111,
     ):
         super().__init__()
         self.tau_dpam = float(tau_dpam)
         self.tau_det = float(tau_det)
+        self.use_train_gate = bool(use_train_gate)
         self.drop = nn.Dropout(p=float(dropout))
         rng = np.random.default_rng(seed)
 
@@ -361,20 +319,28 @@ class AsymCLIPMS(nn.Cell):
         self.det_up_w = ms.Parameter(ms.Tensor(np.zeros((768, 128), dtype=np.float32)), name="det_up.weight")
         self.det_bias = ms.Parameter(ms.Tensor(np.zeros((1,), dtype=np.float32)), name="det_bias")
 
-        self.prompt = AlignedTwoHeadSOAdapter(dim=768, rank=so_rank, max_angle_rad=so_max_angle, seed=seed)
-
         init_scales = np.array([math.log(50.0)] * 4 + [math.log(80.0)], dtype=np.float32)
         self.log_scale = ms.Parameter(ms.Tensor(init_scales), name="log_scale")
         self.logit_bias = ms.Parameter(ms.Tensor(np.zeros((5,), dtype=np.float32)), name="logit_bias")
         self.base_alpha = ms.Parameter(ms.Tensor(np.zeros((5,), dtype=np.float32)), name="base_alpha")
 
+        if self.use_train_gate:
+            self.lc_b0 = ms.Parameter(ms.Tensor(np.zeros((1024,), dtype=np.float32)), name="qkv_lc_beta.0")
+            self.lc_b1 = ms.Parameter(ms.Tensor(np.zeros((1024,), dtype=np.float32)), name="qkv_lc_beta.1")
+            self.lc_b2 = ms.Parameter(ms.Tensor(np.zeros((1024,), dtype=np.float32)), name="qkv_lc_beta.2")
+            self.lc_b3 = ms.Parameter(ms.Tensor(np.zeros((1024,), dtype=np.float32)), name="qkv_lc_beta.3")
+
     def construct(self, qkv4_b, vv24_b, cls_b, anc_b):
         bsz = cls_b.shape[0]
         scales = ops.exp(ops.clip_by_value(self.log_scale, ms.Tensor(math.log(5.0), ms.float32), ms.Tensor(math.log(120.0), ms.float32)))
         qkv_ws = (self.qkv_w0, self.qkv_w1, self.qkv_w2, self.qkv_w3)
+        lc_bs = (self.lc_b0, self.lc_b1, self.lc_b2, self.lc_b3) if self.use_train_gate else None
         stream_logits = ()
         for s_idx in range(4):
-            feat_l = normalized(ops.matmul(self.drop(qkv4_b[:, s_idx]), qkv_ws[s_idx].T))
+            q_l = qkv4_b[:, s_idx]
+            if lc_bs is not None:
+                q_l = q_l + (0.5 * ops.tanh(lc_bs[s_idx])) * local_high_ms(q_l)
+            feat_l = normalized(ops.matmul(self.drop(q_l), qkv_ws[s_idx].T))
             raw_cos = ops.matmul(feat_l, anc_b)
             sc = scales[s_idx]
             lg = ops.stack((raw_cos[:, :, 0] * sc, raw_cos[:, :, 1] * sc + self.logit_bias[s_idx]), axis=-1)
@@ -382,19 +348,18 @@ class AsymCLIPMS(nn.Cell):
 
         d_24 = _trust_region_squash(ops.matmul(self.drop(ops.matmul(vv24_b, self.dpam_down_w.T)), self.dpam_up_w.T), self.tau_dpam)
         dpam_feat = normalized(vv24_b + d_24)
-        dpam_anc = self.prompt.forward_head(0, anc_b)
-        raw_cos_24 = ops.matmul(dpam_feat, dpam_anc)
+        raw_cos_24 = ops.matmul(dpam_feat, anc_b)
         sc_24 = scales[4]
         lg_24 = ops.stack((raw_cos_24[:, :, 0] * sc_24, raw_cos_24[:, :, 1] * sc_24 + self.logit_bias[4]), axis=-1)
         stream_logits = stream_logits + (lg_24.transpose(0, 2, 1).reshape(bsz, 2, 37, 37),)
 
         d_det = _trust_region_squash(ops.matmul(self.drop(_gelu(ops.matmul(cls_b, self.det_down_w.T))), self.det_up_w.T), self.tau_det)
         det_feat = normalized(cls_b + d_det)
-        det_anc = self.prompt.forward_head(1, anc_b)
 
-        return stream_logits, dpam_anc, dpam_feat, det_feat, det_anc, ops.softmax(self.base_alpha, axis=-1)
+        return stream_logits, dpam_feat, det_feat, ops.softmax(self.base_alpha, axis=-1)
 
     def state_dict_np(self) -> dict[str, np.ndarray]:
+        """Export exact 12-key FP32 deployment weights (train-only gate stripped)."""
         return {
             "qkv_projs.0.weight": self.qkv_w0.asnumpy().astype(np.float32),
             "qkv_projs.1.weight": self.qkv_w1.asnumpy().astype(np.float32),
@@ -405,14 +370,17 @@ class AsymCLIPMS(nn.Cell):
             "det_down.weight": self.det_down_w.asnumpy().astype(np.float32),
             "det_up.weight": self.det_up_w.asnumpy().astype(np.float32),
             "det_bias": self.det_bias.asnumpy().astype(np.float32),
-            "prompt.basis": self.prompt.basis.asnumpy().astype(np.float32),
-            "prompt.raw_theta_base": self.prompt.raw_theta.asnumpy().astype(np.float32),
             "log_scale": self.log_scale.asnumpy().astype(np.float32),
             "logit_bias": self.logit_bias.asnumpy().astype(np.float32),
             "base_alpha": self.base_alpha.asnumpy().astype(np.float32),
         }
 
     def load_state_np(self, arrays: dict[str, np.ndarray]) -> None:
+        if set(arrays) != set(DEPLOY_KEY_SHAPES):
+            raise ValueError(
+                f"AsymCLIP v2 12-key schema mismatch: missing={sorted(set(DEPLOY_KEY_SHAPES) - set(arrays))}, "
+                f"extra={sorted(set(arrays) - set(DEPLOY_KEY_SHAPES))}"
+            )
         mapping = {
             "qkv_projs.0.weight": self.qkv_w0,
             "qkv_projs.1.weight": self.qkv_w1,
@@ -423,16 +391,14 @@ class AsymCLIPMS(nn.Cell):
             "det_down.weight": self.det_down_w,
             "det_up.weight": self.det_up_w,
             "det_bias": self.det_bias,
-            "prompt.basis": self.prompt.basis,
-            "prompt.raw_theta_base": self.prompt.raw_theta,
             "log_scale": self.log_scale,
             "logit_bias": self.logit_bias,
             "base_alpha": self.base_alpha,
         }
         for key, param in mapping.items():
             val = np.asarray(arrays[key], dtype=np.float32)
-            if val.shape != tuple(param.shape):
-                raise ValueError(f"Shape mismatch for {key}: {val.shape} vs {tuple(param.shape)}")
+            if val.shape != tuple(param.shape) or not np.isfinite(val).all():
+                raise ValueError(f"Invalid tensor for {key}: shape={val.shape}, expected={tuple(param.shape)}")
             param.set_data(ms.Tensor(val, dtype=ms.float32))
 
 
@@ -454,14 +420,17 @@ def stable_logprob_2class_seg_loss_ms(log_p, mask):
 
 
 def compute_asymclip_maps_ms(stream_logits, qkv4_b, vv24_b, weights, sigma: float = 0.7):
+    """Compute primary `raw_s07`, optional `sr_red_only` (Q50), and optional `db_s07` (`dual_b`)."""
     b = stream_logits[0].shape[0]
-    raw_acc, db_acc = 0.0, 0.0
+    raw_acc, q50_acc, db_acc = 0.0, 0.0, 0.0
     for k in range(5):
         lg = stream_logits[k]
         ld = (lg[:, 1] - lg[:, 0]).reshape(b, -1)
         patches_k = qkv4_b[:, k] if k < 4 else vv24_b
-        ld_sr = bidirectional_self_ref_scores(patches_k, ld, **SELF_REF_DUAL_B)
+        ld_q50 = bidirectional_self_ref_scores(patches_k, ld, **SELF_REF_Q50)
+        ld_db = bidirectional_self_ref_scores(patches_k, ld, **SELF_REF_DUAL_B)
         w_k = weights[k]
         raw_acc = raw_acc + w_k * smooth_to_518_ms(ld.reshape(b, 1, 37, 37), side=518, sigma=sigma)
-        db_acc = db_acc + w_k * smooth_to_518_ms(ld_sr.reshape(b, 1, 37, 37), side=518, sigma=sigma)
-    return raw_acc, db_acc
+        q50_acc = q50_acc + w_k * smooth_to_518_ms(ld_q50.reshape(b, 1, 37, 37), side=518, sigma=sigma)
+        db_acc = db_acc + w_k * smooth_to_518_ms(ld_db.reshape(b, 1, 37, 37), side=518, sigma=sigma)
+    return raw_acc, q50_acc, db_acc

@@ -1,0 +1,55 @@
+{
+  "passed": false,
+  "strict_limit": 5e-05,
+  "mindspore": "2.7.2",
+  "device": "Ascend",
+  "images": [
+    "mvtec_ad/bottle/test/good/000.png",
+    "mvtec_ad/bottle/test/broken_small/000.png"
+  ],
+  "encoder_max_abs": {
+    "qkv4": 0.0003173947334289551,
+    "vv24": 3.2007694244384766e-05,
+    "cls": 4.498288035392761e-07,
+    "anchors": 6.705522537231445e-08
+  },
+  "heads_max_abs": {
+    "AsymCLIP_v2": {
+      "same_PyTorch_features": {
+        "raw_s07": 1.049041748046875e-05,
+        "sr_red_only": 1.049041748046875e-05,
+        "db_s07": 1.1444091796875e-05,
+        "det_score": 0.0,
+        "dpam_feat": 1.1920928955078125e-07,
+        "det_feat": 5.960464477539063e-08
+      },
+      "end_to_end": {
+        "raw_s07": 9.72747802734375e-05,
+        "sr_red_only": 8.678436279296875e-05,
+        "db_s07": 0.0001049041748046875,
+        "det_score": 1.1920928955078125e-07,
+        "dpam_feat": 4.626065492630005e-05,
+        "det_feat": 4.76837158203125e-07
+      }
+    },
+    "base": {
+      "same_PyTorch_features": {
+        "raw_s07": 1.1444091796875e-05,
+        "sr_red_only": 1.1444091796875e-05,
+        "db_s07": 1.1444091796875e-05,
+        "det_score": 5.960464477539063e-08,
+        "dpam_feat": 8.940696716308594e-08,
+        "det_feat": 1.4901161193847656e-08
+      },
+      "end_to_end": {
+        "raw_s07": 0.00010204315185546875,
+        "sr_red_only": 0.0001010894775390625,
+        "db_s07": 9.822845458984375e-05,
+        "det_score": 1.7881393432617188e-07,
+        "dpam_feat": 4.517659544944763e-05,
+        "det_feat": 4.76837158203125e-07
+      }
+    }
+  },
+  "elapsed_s": 57.703308917582035
+}

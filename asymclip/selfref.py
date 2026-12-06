@@ -1,4 +1,4 @@
-"""Zero-Parameter Bidirectional In-Image Self-Reference (`dual_b`) and Gaussian Map Smoothing."""
+"""Zero-Parameter In-Image Self-Reference (`sr_red_only` / `dual_b`) and Gaussian Map Smoothing."""
 from __future__ import annotations
 
 import torch
@@ -12,6 +12,12 @@ SELFREF_DUAL_B = {
     "delta": 0.5,
     "beta": 0.50,
     "gate_slope": 10.0,
+}
+
+# Conservative redundancy-suppression-only variant (Q50 / sr_red_only): disables rarity boost (alpha=0)
+SELFREF_Q50 = {
+    **SELFREF_DUAL_B,
+    "alpha": 0.0,
 }
 
 
@@ -48,7 +54,7 @@ def apply_bidirectional_selfref(
     beta: float = 0.50,
     gate_slope: float = 10.0,
 ) -> torch.Tensor:
-    """Zero-parameter Bidirectional In-Image Self-Reference (`dual_b`) on `[B, N]` patch scores:
+    """Zero-parameter In-Image Self-Reference (`sr_red_only` when alpha=0, `dual_b` when alpha>0) on `[B, N]` scores:
 
         s_out = s - beta * g_red * ReLU(s - median(s)) + alpha * std(s) * ReLU(z_rarity - delta)
     """

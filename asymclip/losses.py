@@ -1,4 +1,8 @@
-"""AsymCLIP Training Losses: Log-Sum-Exp Focal+Dice, Detection CE, Normal Fidelity, and SO(768) Regularization."""
+"""AsymCLIP v2 Training Objective: Log-Sum-Exp Focal+Dice + Global CLS Detection CE.
+
+Zero SO(768) orthogonality/anchor-fidelity terms and zero VF cosine penalty:
+DPAM-L24 geometric preservation is enforced structurally by the spherical trust-region bound (`tau=0.35`).
+"""
 from __future__ import annotations
 
 import torch
@@ -36,38 +40,29 @@ def asymclip_loss(
     labels: torch.Tensor,
     excl_r1: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Exact AsymCLIP (and R1–R5 ablation) training objective."""
-    stream_logits, stream_ancs, _, dpam_feat, det_feat, det_anc, _ = model(
+    """Exact AsymCLIP v2 (and R1–R4 ablation) training objective."""
+    stream_logits, _, _, det_feat, _ = model(
         qkv4_b, vv24_b, cls_b, anc_b, excl_r1=excl_r1, need_peers=False
     )
-    up_logits = [F.interpolate(lg, size=(TRAIN_SIDE, TRAIN_SIDE), mode="bilinear", align_corners=True) for lg in stream_logits]
+    up_logits = [
+        F.interpolate(lg, size=(TRAIN_SIDE, TRAIN_SIDE), mode="bilinear", align_corners=True)
+        for lg in stream_logits
+    ]
     log_w = torch.log_softmax(model.base_alpha, dim=-1)
-    stacked_logp = torch.stack([log_w[k] + F.log_softmax(up_logits[k], dim=1) for k in range(model.num_streams)], dim=0)
+    stacked_logp = torch.stack(
+        [log_w[k] + F.log_softmax(up_logits[k], dim=1) for k in range(model.num_streams)], dim=0
+    )
     log_p_fused = torch.logsumexp(stacked_logp, dim=0)
 
     fused_seg = stable_logprob_2class_seg_loss(log_p_fused, mask_148)
     aux_seg = sum(stable_logprob_2class_seg_loss(F.log_softmax(u, dim=1), mask_148) for u in up_logits) / model.num_streams
     loss = 2.0 * fused_seg + 2.0 * aux_seg
 
-    # Global CLS image-level detection loss
-    if model.adapt_det or (model.prompt is not None):
-        det_logits = torch.bmm(det_feat[:, None, :], det_anc)[:, 0, :] * 100.0
+    # Global CLS image-level detection loss against frozen text anchor
+    if model.adapt_det:
+        det_logits = torch.bmm(det_feat[:, None, :], anc_b)[:, 0, :] * 100.0
         if model.det_bias is not None:
             det_logits = torch.stack((det_logits[:, 0], det_logits[:, 1] + model.det_bias), dim=-1)
         loss = loss + 0.5 * F.cross_entropy(det_logits, labels)
-
-    # 2-head static SO(768) orthogonality & anchor fidelity regularization
-    if model.prompt is not None:
-        reg_so = 0.25 * model.prompt.orthogonality_loss() + 0.02 * model.prompt.base_reg_loss()
-        fid = 0.5 * (stream_ancs[-1] - anc_b).pow(2).mean() + 0.25 * (det_anc - anc_b).pow(2).mean()
-        loss = loss + reg_so + 0.05 * fid
-
-    # Normal-pixel cosine fidelity on DPAM-L24
-    w_vfid = float(model.w_vfid_24)
-    if dpam_feat is not None and w_vfid > 0.0:
-        mk37 = F.max_pool2d(mask_148, kernel_size=4, stride=4)
-        norm_mask = (1.0 - mk37).reshape(mask_148.shape[0], -1)
-        vfid_24 = ((1.0 - (dpam_feat * vv24_b).sum(dim=-1)) * norm_mask).sum() / norm_mask.sum().clamp(min=1.0)
-        loss = loss + w_vfid * vfid_24
 
     return loss

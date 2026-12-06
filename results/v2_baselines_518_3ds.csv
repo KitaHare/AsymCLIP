@@ -1,0 +1,7 @@
+method,deploy_params,train_params,frozen_encoder_unmodified,mvtec_ap,mvtec_aupro,mvtec_iauc,mpdd_ap,mpdd_aupro,mpdd_iauc,btad_ap,btad_aupro,btad_iauc,mean3ds_ap,mean3ds_aupro,mean3ds_iauc,protocol
+AnomalyCLIP (official),43008,5555200,False,34.54,85.28,91.55,28.03,87.87,73.66,41.99,74.97,89.12,34.85,82.71,84.78,Unified 518px common bilinear (VisA source)
+VCP-CLIP (official),7687946,8277770,False,49.09,87.65,,26.25,89.22,,47.38,80.62,,40.90,85.83,,Unified 518px common bilinear (no separate image head)
+AA-CLIP (reproduced Ep15),12582912,12582912,False,46.36,88.07,90.35,25.31,88.11,65.95,53.68,79.11,94.18,41.78,85.09,83.49,Unified 518px common bilinear (VisA source)
+AsymCLIP v1 (R5 3-seed),3588144,3588144,True,48.57,87.84,93.17,26.98,87.43,75.33,51.95,77.44,89.78,42.50,84.23,86.10,Full-source 3-seed raw_s07 (with 2-head SO + VF)
+AsymCLIP v2 (Pure A 3-seed),3538960,3543056,True,48.70,88.04,93.15,27.22,88.39,75.61,51.92,78.50,90.34,42.61,84.98,86.36,Full-source 3-seed raw_s07 primary (no SO / no VF / B-off)
+AsymCLIP v2 + Q50 (3-seed),3538960,3543056,True,48.80,88.25,93.07,28.18,88.88,76.33,52.49,79.40,90.81,43.16,85.51,86.74,Optional 0-param Q50 (sr_red_only)

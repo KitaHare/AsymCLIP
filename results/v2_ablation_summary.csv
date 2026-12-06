@@ -1,0 +1,12 @@
+stage,variant,seeds,fwd_ap_pct,fwd_aupro_pct,fwd_iauc_pct,rev_ap_pct,rev_aupro_pct,rev_iauc_pct,dpam_cos_fwd,dpam_cos_rev,finding
+T12_ladder,R1_qkv4_only,111,41.51,83.63,81.31,27.37,86.19,79.59,,,Unaligned QKV-4 linear only
+T12_ladder,R2_sdp_plus,111,41.74,84.02,81.23,27.80,87.43,80.07,1.000,1.000,Fair SDP+ (frozen DPAM-L24 added)
+T12_ladder,R3_unbounded_dual,111,42.01,83.95,87.04,28.46,87.16,85.60,0.103,0.170,Unbounded tuning causes severe DPAM geometric drift
+T12_ladder,R4_no_vfid,111,41.94,83.96,85.80,28.18,86.77,84.79,0.939,0.942,Spherical trust-region restores DPAM geometry without VF
+T12_ladder,R4_with_vfid,111,41.81,83.82,85.75,28.15,86.78,84.78,0.940,0.944,Adding VF without SO brings near-zero geometry gain
+T13_factorial,noVF-base (R4_no_vfid),111/222/333,42.34,84.32,86.10,28.35,86.92,84.43,0.939,0.942,Clean paired deployment baseline (3.54M)
+T13_factorial,A-noVF (AsymCLIP v2),111/222/333,42.61,84.98,86.36,29.04,87.92,84.66,0.939,0.942,Locked v2: +0.272/+0.692 AP & +0.651/+0.996 AUPRO & +0.445/+1.027 fused ring AUROC
+T13_factorial,0-head (+VF),111/222/333,42.64,84.97,86.33,29.05,87.92,84.63,,,VF adds no AUPRO/iAUROC gain without SO -> removed
+T13_factorial,DET-only (+VF),111/222/333,42.64,84.97,86.37,29.05,87.92,84.64,,,DET SO head nearly identity (<=0.11 deg) -> removed
+T13_factorial,DPAM-only (noVF),111/222/333,42.90,84.91,86.25,29.13,88.15,84.71,,,Fails fused 14px ring gate (-0.202 pp fwd 0/3) -> removed
+T13_factorial,2-head (R5+B-off),111/222/333,42.86,84.84,86.24,29.08,88.14,84.71,0.985,0.972,Retired to ablation control (higher complexity, lower fwd AUPRO/iAUC than v2)
