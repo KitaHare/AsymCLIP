@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.1%2B-EE4C2C.svg)](https://pytorch.org/)
 [![MindSpore](https://img.shields.io/badge/MindSpore-2.7.2%20(Ascend%20910B4)-2563EB.svg)](ascend_ms/)
-[![Version](https://img.shields.io/badge/Version-v2.0.0-orange.svg)](results/checkpoints_sha256.txt)
+[![Release](https://img.shields.io/badge/Checkpoints-v2.0.0-orange.svg)](https://github.com/KitaHare/AsymCLIP/releases/tag/v2.0.0)
 
 </div>
 
@@ -115,11 +115,18 @@
 
 ---
 
-## 预训练权重（12 键 FP32 `.npz`，PyTorch / MindSpore 通用）
+## 预训练权重下载（GitHub Release `v2.0.0`，12 键 FP32 `.npz`，PyTorch / MindSpore 通用）
 
-全部 6 份全源 3 种子 `AsymCLIP v2` 权重（单文件 **14.16 MB**，3,538,960 部署参数，PyTorch 与 MindSpore 逐比特通用）的 SHA-256 校验值登记于 [results/checkpoints_sha256.txt](results/checkpoints_sha256.txt)：
-- 正向 VisA12 全源：`AsymCLIP_v2_fullsource_visa_s{111,222,333}.npz`（主推荐 `s111` 已完成昇腾 910B4 实机三库复验）
-- 反向 MVTec15 全源：`AsymCLIP_v2_fullsource_mvtec_s{111,222,333}.npz`
+全部 6 份全源 3 种子 `AsymCLIP v2` 权重（单文件 **14.16 MB**，3,538,960 部署参数，PyTorch 与 MindSpore 逐比特通用）已发布于 [Releases v2.0.0](https://github.com/KitaHare/AsymCLIP/releases/tag/v2.0.0)，SHA-256 校验值登记于 [results/checkpoints_sha256.txt](results/checkpoints_sha256.txt)：
+
+| 权重文件 | 训练源 / 种子 | 大小 | 下载链接 |
+| --- | --- | ---: | :---: |
+| `AsymCLIP_v2_fullsource_visa_s111.npz` | VisA12 全源 · `seed 111`（昇腾 910B4 实机三库复验） | 14.16 MB | [Download](https://github.com/KitaHare/AsymCLIP/releases/download/v2.0.0/AsymCLIP_v2_fullsource_visa_s111.npz) |
+| `AsymCLIP_v2_fullsource_visa_s222.npz` | VisA12 全源 · `seed 222` | 14.16 MB | [Download](https://github.com/KitaHare/AsymCLIP/releases/download/v2.0.0/AsymCLIP_v2_fullsource_visa_s222.npz) |
+| `AsymCLIP_v2_fullsource_visa_s333.npz` | VisA12 全源 · `seed 333` | 14.16 MB | [Download](https://github.com/KitaHare/AsymCLIP/releases/download/v2.0.0/AsymCLIP_v2_fullsource_visa_s333.npz) |
+| `AsymCLIP_v2_fullsource_mvtec_s111.npz` | MVTec15 全源 · `seed 111`（反向迁移） | 14.16 MB | [Download](https://github.com/KitaHare/AsymCLIP/releases/download/v2.0.0/AsymCLIP_v2_fullsource_mvtec_s111.npz) |
+| `AsymCLIP_v2_fullsource_mvtec_s222.npz` | MVTec15 全源 · `seed 222`（反向迁移） | 14.16 MB | [Download](https://github.com/KitaHare/AsymCLIP/releases/download/v2.0.0/AsymCLIP_v2_fullsource_mvtec_s222.npz) |
+| `AsymCLIP_v2_fullsource_mvtec_s333.npz` | MVTec15 全源 · `seed 333`（反向迁移） | 14.16 MB | [Download](https://github.com/KitaHare/AsymCLIP/releases/download/v2.0.0/AsymCLIP_v2_fullsource_mvtec_s333.npz) |
 
 ---
 
