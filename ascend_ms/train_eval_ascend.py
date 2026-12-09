@@ -119,8 +119,16 @@ def step_train(
     lr: float = 2e-3,
     weight_decay: float = 2e-2,
     seed: int = 111,
+    bounded: bool = True,
+    train_gate: bool = True,
 ) -> None:
     t0 = time.perf_counter()
+    config_path = ckpt_out.with_suffix(".config.json")
+    ckpt_out.parent.mkdir(parents=True, exist_ok=True)
+    if ckpt_out.exists():
+        raise FileExistsError(f"Choose a new checkpoint path: {ckpt_out}")
+    with config_path.open("x", encoding="utf-8") as f:
+        json.dump({"bounded": bounded, "train_gate": train_gate, "seed": seed}, f)
     if cache_dir is not None and (cache_dir / "meta.json").exists():
         meta = json.loads((cache_dir / "meta.json").read_text(encoding="utf-8"))
         all_qkv4 = np.load(cache_dir / "qkv4.npy")
@@ -185,7 +193,7 @@ def step_train(
             (cache_dir / "meta.json").write_text(json.dumps({"classes": classes, "n": n}) + "\n", encoding="utf-8")
 
     n = len(all_lbl)
-    mdl = AsymCLIPMS(use_train_gate=True, seed=seed)
+    mdl = AsymCLIPMS(use_train_gate=train_gate, seed=seed, bounded=bounded)
     mdl.set_train(True)
     ps = ms.ParameterTuple(mdl.trainable_params())
     opt = ExactAdamW(ps, weight_decay=weight_decay)
@@ -218,16 +226,26 @@ def step_train(
                 ms.Tensor(all_mk[idx]).astype(ms.float32),
                 ms.Tensor(all_lbl[idx], ms.int32),
             )
+            loss = float(lv.asnumpy().item())
+            if not math.isfinite(loss):
+                raise FloatingPointError(f"Nonfinite loss in epoch {ep + 1}, batch offset {s}")
             opt.step(ops.clip_by_global_norm(grads, clip_norm=2.0), lr_ep)
-            ep_losses.append(float(lv.asnumpy().item()))
+            ep_losses.append(loss)
         # Export stripped 12-key FP32 deployment weights (train-only gate discarded)
-        atomic_npz(ckpt_out, mdl.state_dict_np())
+        state = mdl.state_dict_np()
+        if not all(np.isfinite(value).all() for value in state.values()):
+            raise FloatingPointError("Nonfinite deployment weights")
+        atomic_npz(ckpt_out, state)
+        if train_gate:
+            print(f"  max abs training gate parameter (layer 6): {np.abs(mdl.lc_b0.asnumpy()).max():.8f}", flush=True)
         print(f"  [Ascend v2 ep {ep + 1:2d}/{epochs}] lr={lr_ep:.5f} loss={np.mean(ep_losses):.4f} ({time.perf_counter() - t_ep:.1f}s)", flush=True)
 
 
 def step_eval(dataset: str, backbone_path: Path, ckpt_path: Path, data_root: Path, out_dir: Path, batch_size: int = 8) -> None:
     rows_by_cls, tok_map = load_eval_dataset(dataset, data_root)
-    mdl = AsymCLIPMS(use_train_gate=False, seed=111)
+    config_path = ckpt_path.with_suffix(".config.json")
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {"bounded": True}
+    mdl = AsymCLIPMS(use_train_gate=False, seed=111, bounded=config["bounded"])
     with np.load(ckpt_path, allow_pickle=False) as ck:
         mdl.load_state_np({k: ck[k] for k in ck.files})
     mdl.set_train(False)
@@ -308,6 +326,7 @@ def step_eval(dataset: str, backbone_path: Path, ckpt_path: Path, data_root: Pat
             )
 
     summary = {"dataset": dataset, "mindspore": ms.__version__, "elapsed_s": round(time.perf_counter() - t0, 2), "modes": {}}
+    summary["model_config"] = config
     for m in modes:
         rows = per_mode[m]
         summary["modes"][m] = {k: float(np.mean([r[k] for r in rows])) for k in SUMMARY_FIELDS}
@@ -334,11 +353,15 @@ def main() -> None:
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--eval-batch-size", type=int, default=8)
     p.add_argument("--seed", type=int, default=111)
+    p.add_argument("--residual-mode", choices=("bounded", "unbounded"), default="bounded", help="Training only. Evaluation reads the checkpoint configuration.")
+    p.add_argument("--no-train-gate", action="store_true", help="Disable local contrast gating during training.")
     args = p.parse_args()
 
     configure_device(args.device, args.seed)
     if args.step in ("train", "all"):
-        step_train(args.backbone, args.visa_root, args.checkpoint, cache_dir=args.cache_dir, epochs=args.epochs, batch_size=args.batch_size, seed=args.seed)
+        step_train(args.backbone, args.visa_root, args.checkpoint, cache_dir=args.cache_dir, epochs=args.epochs,
+                   batch_size=args.batch_size, seed=args.seed, bounded=args.residual_mode == "bounded",
+                   train_gate=not args.no_train_gate)
     if args.step in ("eval", "all"):
         for ds in args.datasets:
             step_eval(ds, args.backbone, args.checkpoint, args.data_root, args.output, batch_size=args.eval_batch_size)
