@@ -299,11 +299,13 @@ class AsymCLIPMS(nn.Cell):
         dropout: float = 0.20,
         use_train_gate: bool = False,
         seed: int = 111,
+        bounded: bool = True,
     ):
         super().__init__()
         self.tau_dpam = float(tau_dpam)
         self.tau_det = float(tau_det)
         self.use_train_gate = bool(use_train_gate)
+        self.bounded = bounded
         self.drop = nn.Dropout(p=float(dropout))
         rng = np.random.default_rng(seed)
 
@@ -346,14 +348,18 @@ class AsymCLIPMS(nn.Cell):
             lg = ops.stack((raw_cos[:, :, 0] * sc, raw_cos[:, :, 1] * sc + self.logit_bias[s_idx]), axis=-1)
             stream_logits = stream_logits + (lg.transpose(0, 2, 1).reshape(bsz, 2, 37, 37),)
 
-        d_24 = _trust_region_squash(ops.matmul(self.drop(ops.matmul(vv24_b, self.dpam_down_w.T)), self.dpam_up_w.T), self.tau_dpam)
+        d_24 = ops.matmul(self.drop(ops.matmul(vv24_b, self.dpam_down_w.T)), self.dpam_up_w.T)
+        if self.bounded:
+            d_24 = _trust_region_squash(d_24, self.tau_dpam)
         dpam_feat = normalized(vv24_b + d_24)
         raw_cos_24 = ops.matmul(dpam_feat, anc_b)
         sc_24 = scales[4]
         lg_24 = ops.stack((raw_cos_24[:, :, 0] * sc_24, raw_cos_24[:, :, 1] * sc_24 + self.logit_bias[4]), axis=-1)
         stream_logits = stream_logits + (lg_24.transpose(0, 2, 1).reshape(bsz, 2, 37, 37),)
 
-        d_det = _trust_region_squash(ops.matmul(self.drop(_gelu(ops.matmul(cls_b, self.det_down_w.T))), self.det_up_w.T), self.tau_det)
+        d_det = ops.matmul(self.drop(_gelu(ops.matmul(cls_b, self.det_down_w.T))), self.det_up_w.T)
+        if self.bounded:
+            d_det = _trust_region_squash(d_det, self.tau_det)
         det_feat = normalized(cls_b + d_det)
 
         return stream_logits, dpam_feat, det_feat, ops.softmax(self.base_alpha, axis=-1)

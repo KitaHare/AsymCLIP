@@ -1,0 +1,63 @@
+{
+  "dataset": "btad",
+  "mindspore": "2.7.2",
+  "elapsed_s": 393.73,
+  "modes": {
+    "raw_s07": {
+      "common_pixel_ap": 0.5315512765807354,
+      "common_pixel_aupro_030": 0.7858224906619803,
+      "common_pixel_auroc": 0.9626308507330599,
+      "image_auroc": 0.9223079120149801,
+      "image_ap": 0.9259464631770483,
+      "det_only_auroc": 0.8451579242614584,
+      "heat_max_auroc": 0.8726323212211714,
+      "img_fpr_at_tpr90": 0.2866269841269841,
+      "img_fpr_at_tpr95": 0.39896825396825397,
+      "pix_fpr_at_tpr90": 0.09148442870317137,
+      "norm_pix_fpr_at_tpr90": 0.04565517673729202,
+      "normal_map_mean": 0.11990496764580409,
+      "normal_map_p99": 0.28563844263553634,
+      "fused_z_sep": 2.6199471039782822,
+      "norm_z_sep": 5.429901523417354
+    },
+    "sr_red_only": {
+      "common_pixel_ap": 0.5355633235551424,
+      "common_pixel_aupro_030": 0.7933172886610617,
+      "common_pixel_auroc": 0.9652640655235989,
+      "image_auroc": 0.9225059257152338,
+      "image_ap": 0.9302753952131178,
+      "det_only_auroc": 0.8451579242614584,
+      "heat_max_auroc": 0.8752275356135485,
+      "img_fpr_at_tpr90": 0.28857142857142853,
+      "img_fpr_at_tpr95": 0.4507142857142857,
+      "pix_fpr_at_tpr90": 0.08073447430987024,
+      "norm_pix_fpr_at_tpr90": 0.032464307099235395,
+      "normal_map_mean": 0.12393791476885478,
+      "normal_map_p99": 0.27944931616385765,
+      "fused_z_sep": 2.6371325572776763,
+      "norm_z_sep": 5.622892050732749
+    },
+    "db_s07": {
+      "common_pixel_ap": 0.5366543729895557,
+      "common_pixel_aupro_030": 0.8134673586959008,
+      "common_pixel_auroc": 0.9687161179864557,
+      "image_auroc": 0.9300359256362242,
+      "image_ap": 0.9346766176095672,
+      "det_only_auroc": 0.8451579242614584,
+      "heat_max_auroc": 0.8906168867082256,
+      "img_fpr_at_tpr90": 0.24126984126984127,
+      "img_fpr_at_tpr95": 0.415079365079365,
+      "pix_fpr_at_tpr90": 0.06965627694562317,
+      "norm_pix_fpr_at_tpr90": 0.021784724011695882,
+      "normal_map_mean": 0.12298774470885594,
+      "normal_map_p99": 0.271683991352717,
+      "fused_z_sep": 2.727589421042317,
+      "norm_z_sep": 5.861775396725359
+    }
+  },
+  "model_config": {
+    "bounded": false,
+    "train_gate": true,
+    "seed": 111
+  }
+}
